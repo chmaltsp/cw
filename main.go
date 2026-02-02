@@ -1,8 +1,8 @@
 // main.go
 package main
 
-import "fmt"
+import "github.com/chmaltsp/cw/cmd"
 
 func main() {
-	fmt.Println("cw - Claude Code session tracker")
+	cmd.Execute()
 }
