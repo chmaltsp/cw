@@ -1,0 +1,15 @@
+# Worktrees
+.worktrees/
+
+# Go
+cw
+*.exe
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Test artifacts
+*.db
+coverage.out
