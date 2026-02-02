@@ -254,6 +254,516 @@ Since all sessions are tmux-wrapped by default, jump-in always works.
 - Store conversation summary when session ends
 - Surface context when starting new session on same branch/ticket
 
+## Testing Strategy
+
+Testing focuses on E2E and integration tests - these prove the system actually works as a whole. Unit tests supplement for complex logic.
+
+### Test Priority
+
+1. **E2E tests** (highest priority) - Full workflow scenarios
+2. **Integration tests** - CLI commands with real SQLite and tmux
+3. **Unit tests** - Complex parsing and state logic only
+
+### E2E Test Scenarios
+
+All E2E tests are written in Go (not shell scripts) for:
+- Proper assertions and error messages
+- Easy async handling with `require.Eventually`
+- Cross-platform compatibility
+- Same tooling as the rest of the project
+
+Each scenario runs the full stack: hooks → cw CLI → SQLite → TUI.
+
+```go
+// test/e2e/multi_session_test.go
+func TestMultipleSessionsWithDifferentStates(t *testing.T) {
+    env := setupE2EEnv(t)
+    defer env.Cleanup()
+
+    // Start 3 sessions
+    env.StartSession("project-a")
+    env.StartSession("project-b")
+    env.StartSession("project-c")
+
+    // Verify all appear in list
+    sessions := env.ListSessions()
+    require.Len(t, sessions, 3)
+    assert.True(t, env.SessionExists("project-a"))
+    assert.True(t, env.SessionExists("project-b"))
+    assert.True(t, env.SessionExists("project-c"))
+
+    // Simulate activity in project-a
+    env.SimulateHookEvent("activity", "--session", "project-a", "--tool", "Edit")
+    assert.Equal(t, "working", env.GetSessionStatus("project-a"))
+
+    // Verify project-b and c show as waiting
+    assert.Equal(t, "waiting_for_input", env.GetSessionStatus("project-b"))
+    assert.Equal(t, "waiting_for_input", env.GetSessionStatus("project-c"))
+
+    // Test attach works
+    env.Attach("project-b")
+    require.Eventually(t, func() bool {
+        return env.TmuxHasClients("project-b")
+    }, 3*time.Second, 100*time.Millisecond)
+}
+```
+
+```go
+// test/e2e/task_linking_test.go
+func TestTaskReferencesDetectedAndLinked(t *testing.T) {
+    env := setupE2EEnv(t)
+    defer env.Cleanup()
+
+    // Start session with explicit task
+    env.StartSessionWithTask("my-feature", "LIN-421")
+    assert.Contains(t, env.GetSessionRefs("my-feature"), "LIN-421")
+
+    // Simulate Claude mentioning another ticket
+    env.SimulateHookEvent("activity",
+        "--session", "my-feature",
+        "--tool", "Bash",
+        "--output", "Looking at related issue LIN-389")
+    assert.Contains(t, env.GetSessionRefs("my-feature"), "LIN-389")
+
+    // Simulate PR creation
+    env.SimulateHookEvent("activity",
+        "--session", "my-feature",
+        "--tool", "Bash",
+        "--output", "Created PR #127")
+    assert.Contains(t, env.GetSessionRefs("my-feature"), "PR #127")
+
+    // Verify all refs present
+    refs := env.GetSessionRefs("my-feature")
+    assert.Len(t, refs, 3)
+}
+```
+
+```go
+// test/e2e/jump_in_test.go
+func TestAttachToSessionFromDifferentTerminal(t *testing.T) {
+    if !tmuxAvailable() {
+        t.Skip("tmux not available")
+    }
+
+    env := setupE2EEnv(t)
+    defer env.Cleanup()
+
+    // Start a session
+    env.StartSession("test-session")
+    env.WaitForSessions(1)
+
+    // Verify tmux session exists
+    require.True(t, env.TmuxSessionExists("test-session"))
+
+    // Detach (simulating user switching windows)
+    env.TmuxDetach("test-session")
+
+    // Attach via cw
+    env.Attach("test-session")
+
+    // Verify we're attached
+    require.Eventually(t, func() bool {
+        return env.TmuxHasClients("test-session")
+    }, 3*time.Second, 100*time.Millisecond)
+}
+```
+
+```go
+// test/e2e/status_transitions_test.go
+func TestSessionStatusTransitions(t *testing.T) {
+    env := setupE2EEnv(t)
+    defer env.Cleanup()
+
+    env.StartSession("my-session")
+    env.WaitForSessions(1)
+
+    // Initial state: waiting for input
+    assert.Equal(t, "waiting_for_input", env.GetSessionStatus("my-session"))
+
+    // Activity → working
+    env.SimulateHookEvent("activity", "--session", "my-session", "--tool", "Read")
+    assert.Equal(t, "working", env.GetSessionStatus("my-session"))
+
+    // Response complete → waiting
+    env.SimulateHookEvent("response-complete", "--session", "my-session")
+    assert.Equal(t, "waiting_for_input", env.GetSessionStatus("my-session"))
+
+    // AskUserQuestion → blocked
+    env.SimulateHookEvent("activity", "--session", "my-session", "--tool", "AskUserQuestion")
+    assert.Equal(t, "blocked", env.GetSessionStatus("my-session"))
+
+    // Simulate idle timeout (mock time)
+    env.SimulateIdleTimeout("my-session")
+    assert.Equal(t, "idle", env.GetSessionStatus("my-session"))
+
+    // Session ends → complete
+    env.SimulateHookEvent("session-end", "--session", "my-session")
+    assert.Equal(t, "complete", env.GetSessionStatus("my-session"))
+}
+
+### Integration Tests
+
+Test CLI commands with real SQLite, mocked tmux where needed.
+
+```go
+// test/integration/event_test.go
+func TestEventCommandsWriteToDB(t *testing.T) {
+    db := setupTestDB(t)
+    defer db.Close()
+
+    // Session start
+    runCW(t, "event", "session-start",
+        "--session-id", "test-123",
+        "--dir", "/projects/foo",
+        "--branch", "feature-x")
+
+    session := db.GetSession("test-123")
+    require.NotNil(t, session)
+    assert.Equal(t, "/projects/foo", session.WorkingDirectory)
+    assert.Equal(t, "feature-x", session.GitBranch)
+    assert.Equal(t, "waiting_for_input", session.Status)
+
+    // Activity
+    runCW(t, "event", "activity",
+        "--session-id", "test-123",
+        "--tool", "Edit")
+
+    session = db.GetSession("test-123")
+    assert.Equal(t, "working", session.Status)
+
+    // Session end
+    runCW(t, "event", "session-end", "--session-id", "test-123")
+
+    session = db.GetSession("test-123")
+    assert.Equal(t, "complete", session.Status)
+}
+
+func TestListCommandFormats(t *testing.T) {
+    db := setupTestDB(t)
+    insertTestSessions(db, 3)
+
+    // Text format
+    out := runCW(t, "list")
+    assert.Contains(t, out, "session-1")
+    assert.Contains(t, out, "session-2")
+
+    // JSON format
+    out = runCW(t, "list", "--json")
+    var sessions []Session
+    require.NoError(t, json.Unmarshal([]byte(out), &sessions))
+    assert.Len(t, sessions, 3)
+}
+
+func TestStartCreatesSession(t *testing.T) {
+    if !tmuxAvailable() {
+        t.Skip("tmux not available")
+    }
+
+    db := setupTestDB(t)
+    prefix := fmt.Sprintf("test-%d", time.Now().Unix())
+
+    // Start session
+    runCWBackground(t, "start", "--name", prefix+"-mysession")
+    defer killTmuxSession(prefix + "-mysession")
+
+    // Verify tmux session exists
+    require.Eventually(t, func() bool {
+        return tmuxSessionExists(prefix + "-mysession")
+    }, 5*time.Second, 100*time.Millisecond)
+
+    // Verify DB entry
+    sessions := db.ListSessions()
+    require.Len(t, sessions, 1)
+}
+
+func TestAttachConnectsToSession(t *testing.T) {
+    if !tmuxAvailable() {
+        t.Skip("tmux not available")
+    }
+
+    // Create tmux session directly
+    sessionName := fmt.Sprintf("test-%d", time.Now().Unix())
+    exec.Command("tmux", "new-session", "-d", "-s", sessionName).Run()
+    defer killTmuxSession(sessionName)
+
+    // Register it in DB
+    db := setupTestDB(t)
+    db.InsertSession(Session{
+        ID:          sessionName,
+        TmuxSession: sessionName,
+        Status:      "waiting_for_input",
+    })
+
+    // Attach (in background, since it blocks)
+    cmd := exec.Command("cw", "attach", sessionName)
+    cmd.Env = testEnv(db)
+    require.NoError(t, cmd.Start())
+    defer cmd.Process.Kill()
+
+    // Verify client attached
+    require.Eventually(t, func() bool {
+        out, _ := exec.Command("tmux", "list-clients", "-t", sessionName).Output()
+        return len(out) > 0
+    }, 3*time.Second, 100*time.Millisecond)
+}
+```
+
+### Unit Tests
+
+Only for complex logic that's hard to test at integration level.
+
+```go
+// internal/refs/parser_test.go
+func TestParseLinearReferences(t *testing.T) {
+    tests := []struct {
+        input    string
+        expected []string
+    }{
+        {"Working on LIN-421", []string{"LIN-421"}},
+        {"LIN-421 and LIN-389", []string{"LIN-421", "LIN-389"}},
+        {"No references here", nil},
+        {"Mixed: LIN-1, PR #99, LIN-2", []string{"LIN-1", "LIN-2"}},
+    }
+
+    for _, tt := range tests {
+        refs := ParseLinearRefs(tt.input)
+        assert.Equal(t, tt.expected, refs, "input: %s", tt.input)
+    }
+}
+
+func TestParsePRReferences(t *testing.T) {
+    tests := []struct {
+        input    string
+        expected []string
+    }{
+        {"Created PR #127", []string{"#127"}},
+        {"See #1, #2, #3", []string{"#1", "#2", "#3"}},
+        {"PR#99 (no space)", []string{"#99"}},
+        {"Issue #50 and PR #51", []string{"#50", "#51"}},
+    }
+
+    for _, tt := range tests {
+        refs := ParsePRRefs(tt.input)
+        assert.Equal(t, tt.expected, refs, "input: %s", tt.input)
+    }
+}
+```
+
+### Test Helpers
+
+```go
+// test/e2e/helpers_test.go
+package e2e
+
+import (
+    "encoding/json"
+    "os"
+    "os/exec"
+    "path/filepath"
+    "testing"
+    "time"
+
+    "github.com/stretchr/testify/require"
+)
+
+type E2EEnv struct {
+    t          *testing.T
+    dbPath     string
+    tmuxPrefix string
+    cwBinary   string
+}
+
+func setupE2EEnv(t *testing.T) *E2EEnv {
+    t.Helper()
+
+    // Create temp DB
+    dbFile, err := os.CreateTemp("", "cw-test-*.db")
+    require.NoError(t, err)
+    dbFile.Close()
+
+    env := &E2EEnv{
+        t:          t,
+        dbPath:     dbFile.Name(),
+        tmuxPrefix: fmt.Sprintf("cwtest-%d", time.Now().UnixNano()),
+        cwBinary:   findCWBinary(t),
+    }
+
+    return env
+}
+
+func (e *E2EEnv) Cleanup() {
+    os.Remove(e.dbPath)
+    exec.Command("tmux", "kill-session", "-t", e.tmuxPrefix).Run()
+}
+
+func (e *E2EEnv) runCW(args ...string) (string, error) {
+    cmd := exec.Command(e.cwBinary, args...)
+    cmd.Env = append(os.Environ(),
+        "CW_DB="+e.dbPath,
+        "CW_TMUX_PREFIX="+e.tmuxPrefix,
+        "CW_TEST_MODE=1",
+    )
+    out, err := cmd.CombinedOutput()
+    return string(out), err
+}
+
+func (e *E2EEnv) StartSession(name string) {
+    e.t.Helper()
+    go e.runCW("start", name)
+    time.Sleep(500 * time.Millisecond) // Let tmux start
+}
+
+func (e *E2EEnv) StartSessionWithTask(name, task string) {
+    e.t.Helper()
+    go e.runCW("start", "--task", task, name)
+    time.Sleep(500 * time.Millisecond)
+}
+
+func (e *E2EEnv) ListSessions() []Session {
+    e.t.Helper()
+    out, err := e.runCW("list", "--json")
+    require.NoError(e.t, err)
+
+    var sessions []Session
+    require.NoError(e.t, json.Unmarshal([]byte(out), &sessions))
+    return sessions
+}
+
+func (e *E2EEnv) SessionExists(name string) bool {
+    for _, s := range e.ListSessions() {
+        if strings.Contains(s.ID, name) {
+            return true
+        }
+    }
+    return false
+}
+
+func (e *E2EEnv) GetSessionStatus(name string) string {
+    for _, s := range e.ListSessions() {
+        if strings.Contains(s.ID, name) {
+            return s.Status
+        }
+    }
+    return ""
+}
+
+func (e *E2EEnv) GetSessionRefs(name string) []string {
+    for _, s := range e.ListSessions() {
+        if strings.Contains(s.ID, name) {
+            return s.Refs
+        }
+    }
+    return nil
+}
+
+func (e *E2EEnv) SimulateHookEvent(eventType string, args ...string) {
+    e.t.Helper()
+    fullArgs := append([]string{"event", eventType}, args...)
+    _, err := e.runCW(fullArgs...)
+    require.NoError(e.t, err)
+}
+
+func (e *E2EEnv) WaitForSessions(count int) {
+    e.t.Helper()
+    require.Eventually(e.t, func() bool {
+        return len(e.ListSessions()) == count
+    }, 5*time.Second, 100*time.Millisecond)
+}
+
+func (e *E2EEnv) Attach(name string) {
+    go e.runCW("attach", name)
+}
+
+func (e *E2EEnv) TmuxSessionExists(name string) bool {
+    sessionName := e.tmuxPrefix + "-" + name
+    err := exec.Command("tmux", "has-session", "-t", sessionName).Run()
+    return err == nil
+}
+
+func (e *E2EEnv) TmuxHasClients(name string) bool {
+    sessionName := e.tmuxPrefix + "-" + name
+    out, _ := exec.Command("tmux", "list-clients", "-t", sessionName).Output()
+    return len(out) > 0
+}
+
+func (e *E2EEnv) TmuxDetach(name string) {
+    sessionName := e.tmuxPrefix + "-" + name
+    exec.Command("tmux", "detach", "-s", sessionName).Run()
+}
+
+func (e *E2EEnv) SimulateIdleTimeout(name string) {
+    // In test mode, we can force idle by updating DB directly
+    // or by using a test-only flag
+    e.runCW("test-force-idle", "--session", name)
+}
+
+func tmuxAvailable() bool {
+    _, err := exec.LookPath("tmux")
+    return err == nil
+}
+
+func findCWBinary(t *testing.T) string {
+    // Look for binary in common locations
+    locations := []string{
+        "./cw",
+        "../cw",
+        "../../cw",
+    }
+    for _, loc := range locations {
+        if _, err := os.Stat(loc); err == nil {
+            abs, _ := filepath.Abs(loc)
+            return abs
+        }
+    }
+    t.Fatal("cw binary not found - run 'go build' first")
+    return ""
+}
+```
+
+### CI Pipeline
+
+```yaml
+# .github/workflows/test.yml
+name: Test
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        go: ['1.22']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+
+      - name: Install tmux (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y tmux
+
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tmux
+
+      - name: Build binary
+        run: go build -o cw .
+
+      - name: Unit tests
+        run: go test ./internal/... -v
+
+      - name: Integration tests
+        run: go test ./test/integration/... -v
+
+      - name: E2E tests
+        run: go test ./test/e2e/... -v -timeout 5m
+```
+
 ## Implementation Phases
 
 ### Phase 1: Core Tracking
