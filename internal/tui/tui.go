@@ -47,7 +47,7 @@ type refreshMsg struct{}
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		m.loadSessions,
-		tea.Every(5*time.Second, func(t time.Time) tea.Msg {
+		tea.Every(2*time.Second, func(t time.Time) tea.Msg {
 			return refreshMsg{}
 		}),
 	)
