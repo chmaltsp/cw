@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/chmaltsp/cw/internal/config"
+	"github.com/chmaltsp/cw/internal/db"
 	"github.com/spf13/cobra"
 )
 
@@ -51,14 +52,45 @@ func runStart(cmd *cobra.Command, args []string) error {
 		return attachToSession(tmuxSession)
 	}
 
+	// Register session in database
+	if err := registerSession(cfg, name, tmuxSession); err != nil {
+		// Log but don't fail - session tracking is nice-to-have
+		fmt.Fprintf(os.Stderr, "Warning: failed to register session: %v\n", err)
+	}
+
 	// Create new tmux session with Claude
-	// The session-start hook will be triggered by Claude itself
 	createCmd := exec.Command("tmux", "new-session", "-s", tmuxSession, "claude")
 	createCmd.Stdin = os.Stdin
 	createCmd.Stdout = os.Stdout
 	createCmd.Stderr = os.Stderr
 
 	return createCmd.Run()
+}
+
+func registerSession(cfg *config.Config, name, tmuxSession string) error {
+	// Ensure directory exists
+	if err := os.MkdirAll(filepath.Dir(cfg.DBPath), 0755); err != nil {
+		return err
+	}
+
+	store, err := db.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	dir, _ := os.Getwd()
+	branch := getGitBranch()
+
+	session := &db.Session{
+		ID:               name,
+		TmuxSession:      tmuxSession,
+		WorkingDirectory: dir,
+		GitBranch:        branch,
+		Status:           db.StatusWaitingForInput,
+	}
+
+	return store.CreateSession(session)
 }
 
 func attachToSession(name string) error {
