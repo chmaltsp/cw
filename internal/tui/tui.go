@@ -42,15 +42,16 @@ func New(store *db.Store) Model {
 	}
 }
 
-type refreshMsg struct{}
+type refreshMsg time.Time
+
+func doTick() tea.Cmd {
+	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg {
+		return refreshMsg(t)
+	})
+}
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(
-		m.loadSessions,
-		tea.Every(2*time.Second, func(t time.Time) tea.Msg {
-			return refreshMsg{}
-		}),
-	)
+	return tea.Batch(m.loadSessions, doTick())
 }
 
 func (m Model) loadSessions() tea.Msg {
@@ -100,7 +101,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case refreshMsg:
-		return m, m.loadSessions
+		return m, tea.Batch(m.loadSessions, doTick())
 
 	case error:
 		m.err = msg
