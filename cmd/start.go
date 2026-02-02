@@ -58,8 +58,18 @@ func runStart(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "Warning: failed to register session: %v\n", err)
 	}
 
-	// Create new tmux session with Claude
-	createCmd := exec.Command("tmux", "new-session", "-s", tmuxSession, "claude")
+	// Get the path to the cw binary for cleanup
+	cwPath, _ := os.Executable()
+
+	// Build command that runs Claude and then marks session complete
+	// We pass CW_DB so the cleanup uses the same database
+	shellCmd := fmt.Sprintf("claude; %s event session-end --session-id %s", cwPath, name)
+	if cfg.DBPath != "" {
+		shellCmd = fmt.Sprintf("CW_DB=%s %s", cfg.DBPath, shellCmd)
+	}
+
+	// Create new tmux session with Claude + cleanup
+	createCmd := exec.Command("tmux", "new-session", "-s", tmuxSession, "sh", "-c", shellCmd)
 	createCmd.Stdin = os.Stdin
 	createCmd.Stdout = os.Stdout
 	createCmd.Stderr = os.Stderr
