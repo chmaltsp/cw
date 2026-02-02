@@ -77,6 +77,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case key.Matches(msg, keys.Refresh):
 			return m, m.loadSessions
+		case key.Matches(msg, keys.Enter):
+			if len(m.sessions) > 0 && m.cursor < len(m.sessions) {
+				session := m.sessions[m.cursor]
+				tmuxSession := session.TmuxSession
+				if tmuxSession == "" {
+					tmuxSession = "cw-" + session.ID
+				}
+				m.attachSession = tmuxSession
+				return m, tea.Quit
+			}
 		}
 
 	case tea.WindowSizeMsg:
@@ -143,7 +153,7 @@ func (m Model) renderSession(session *db.Session) string {
 }
 
 func (m Model) renderHelp() string {
-	return "j/k: navigate • r: refresh • q: quit"
+	return "j/k: navigate • enter: attach • r: refresh • q: quit"
 }
 
 func (m Model) AttachSession() string {
@@ -185,6 +195,7 @@ type keyMap struct {
 	Down    key.Binding
 	Quit    key.Binding
 	Refresh key.Binding
+	Enter   key.Binding
 }
 
 var keys = keyMap{
@@ -192,6 +203,7 @@ var keys = keyMap{
 	Down:    key.NewBinding(key.WithKeys("down", "j")),
 	Quit:    key.NewBinding(key.WithKeys("q", "ctrl+c")),
 	Refresh: key.NewBinding(key.WithKeys("r")),
+	Enter:   key.NewBinding(key.WithKeys("enter")),
 }
 
 func max(a, b int) int {

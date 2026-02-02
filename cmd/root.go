@@ -30,8 +30,19 @@ func runDashboard(cmd *cobra.Command, args []string) error {
 
 	model := tui.New(store)
 	p := tea.NewProgram(model, tea.WithAltScreen())
-	_, err = p.Run()
-	return err
+	finalModel, err := p.Run()
+	if err != nil {
+		return err
+	}
+
+	// Check if we need to attach to a session
+	if m, ok := finalModel.(tui.Model); ok {
+		if session := m.AttachSession(); session != "" {
+			return attachToTmux(session)
+		}
+	}
+
+	return nil
 }
 
 func Execute() {
