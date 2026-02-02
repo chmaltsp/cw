@@ -3,6 +3,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -138,18 +139,24 @@ func (m Model) renderSession(session *db.Session) string {
 	status := statusIcon(session.Status)
 
 	dir := session.WorkingDirectory
-	if len(dir) > 25 {
-		dir = "..." + dir[len(dir)-22:]
+	if len(dir) > 20 {
+		dir = "..." + dir[len(dir)-17:]
 	}
 
 	age := formatAge(time.Since(session.LastActivityAt))
 
-	return fmt.Sprintf(" %s  %-12s  %-25s  %-18s  %s",
+	refStr := ""
+	if len(session.Refs) > 0 {
+		refStr = " [" + strings.Join(session.Refs, ", ") + "]"
+	}
+
+	return fmt.Sprintf(" %s  %-12s  %-20s  %-15s  %s%s",
 		status,
 		truncate(session.ID, 12),
 		dir,
 		session.Status,
 		age,
+		refStr,
 	)
 }
 

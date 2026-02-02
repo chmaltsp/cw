@@ -64,6 +64,7 @@ func outputJSON(sessions []*db.Session) error {
 			GitBranch:        s.GitBranch,
 			Status:           string(s.Status),
 			LastActivity:     formatDuration(time.Since(s.LastActivityAt)),
+			Refs:             s.Refs,
 		}
 	}
 

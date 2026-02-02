@@ -27,6 +27,7 @@ type Session struct {
 	BlockedReason    string
 	CreatedAt        time.Time
 	LastActivityAt   time.Time
+	Refs             []string
 }
 
 type Store struct {
@@ -141,6 +142,10 @@ func (s *Store) ListSessions() ([]*Session, error) {
 		session.WorkingDirectory = dir.String
 		session.GitBranch = branch.String
 		session.BlockedReason = blocked.String
+
+		// Fetch refs for this session
+		session.Refs, _ = s.GetTaskReferences(session.ID)
+
 		sessions = append(sessions, &session)
 	}
 
