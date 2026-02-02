@@ -153,3 +153,18 @@ func (s *Store) UpdateSessionStatus(id string, status Status) error {
     `, status, id)
 	return err
 }
+
+func (s *Store) RecordActivity(sessionID string, toolName string) error {
+	// Update status to working and record event
+	_, err := s.db.Exec(`
+        UPDATE sessions SET status = ?, last_activity_at = CURRENT_TIMESTAMP WHERE id = ?
+    `, StatusWorking, sessionID)
+	if err != nil {
+		return err
+	}
+
+	_, err = s.db.Exec(`
+        INSERT INTO events (session_id, event_type, event_data) VALUES (?, 'activity', ?)
+    `, sessionID, toolName)
+	return err
+}

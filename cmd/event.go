@@ -22,20 +22,32 @@ var sessionStartCmd = &cobra.Command{
 	RunE:  runSessionStart,
 }
 
+var activityCmd = &cobra.Command{
+	Use:   "activity",
+	Short: "Record activity event",
+	RunE:  runActivity,
+}
+
 var (
 	flagSessionID string
 	flagDir       string
 	flagBranch    string
+	flagTool      string
 )
 
 func init() {
 	rootCmd.AddCommand(eventCmd)
 	eventCmd.AddCommand(sessionStartCmd)
+	eventCmd.AddCommand(activityCmd)
 
 	sessionStartCmd.Flags().StringVar(&flagSessionID, "session-id", "", "Session ID")
 	sessionStartCmd.Flags().StringVar(&flagDir, "dir", "", "Working directory")
 	sessionStartCmd.Flags().StringVar(&flagBranch, "branch", "", "Git branch")
 	sessionStartCmd.MarkFlagRequired("session-id")
+
+	activityCmd.Flags().StringVar(&flagSessionID, "session-id", "", "Session ID")
+	activityCmd.Flags().StringVar(&flagTool, "tool", "", "Tool name")
+	activityCmd.MarkFlagRequired("session-id")
 }
 
 func runSessionStart(cmd *cobra.Command, args []string) error {
@@ -61,6 +73,22 @@ func runSessionStart(cmd *cobra.Command, args []string) error {
 
 	if err := store.CreateSession(session); err != nil {
 		return fmt.Errorf("failed to create session: %w", err)
+	}
+
+	return nil
+}
+
+func runActivity(cmd *cobra.Command, args []string) error {
+	cfg := config.Load()
+
+	store, err := db.Open(cfg.DBPath)
+	if err != nil {
+		return fmt.Errorf("failed to open database: %w", err)
+	}
+	defer store.Close()
+
+	if err := store.RecordActivity(flagSessionID, flagTool); err != nil {
+		return fmt.Errorf("failed to record activity: %w", err)
 	}
 
 	return nil

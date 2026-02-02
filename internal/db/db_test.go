@@ -45,3 +45,18 @@ func TestListSessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, sessions, 3)
 }
+
+func TestUpdateSessionOnActivity(t *testing.T) {
+	dbPath := t.TempDir() + "/test.db"
+	store, err := Open(dbPath)
+	require.NoError(t, err)
+	defer store.Close()
+
+	store.CreateSession(&Session{ID: "s1", Status: StatusWaitingForInput})
+
+	err = store.RecordActivity("s1", "Edit")
+	require.NoError(t, err)
+
+	session, _ := store.GetSession("s1")
+	assert.Equal(t, StatusWorking, session.Status)
+}
