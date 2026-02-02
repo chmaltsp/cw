@@ -1,0 +1,35 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cw event session-start --session-id $CLAUDE_SESSION_ID --dir \"$CLAUDE_PROJECT_DIR\" --branch $(git -C \"$CLAUDE_PROJECT_DIR\" branch --show-current 2>/dev/null || echo '')"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/cw/scripts/post-tool-hook.sh"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cw event session-end --session-id $CLAUDE_SESSION_ID"
+          }
+        ]
+      }
+    ]
+  }
+}
