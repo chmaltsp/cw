@@ -8,6 +8,7 @@ import (
 
 	"github.com/chmaltsp/cw/internal/config"
 	"github.com/chmaltsp/cw/internal/db"
+	"github.com/chmaltsp/cw/internal/refs"
 	"github.com/spf13/cobra"
 )
 
@@ -39,6 +40,7 @@ var (
 	flagDir       string
 	flagBranch    string
 	flagTool      string
+	flagOutput    string
 )
 
 func init() {
@@ -54,6 +56,7 @@ func init() {
 
 	activityCmd.Flags().StringVar(&flagSessionID, "session-id", "", "Session ID")
 	activityCmd.Flags().StringVar(&flagTool, "tool", "", "Tool name")
+	activityCmd.Flags().StringVar(&flagOutput, "output", "", "Command output to parse for references")
 	activityCmd.MarkFlagRequired("session-id")
 
 	sessionEndCmd.Flags().StringVar(&flagSessionID, "session-id", "", "Session ID")
@@ -99,6 +102,13 @@ func runActivity(cmd *cobra.Command, args []string) error {
 
 	if err := store.RecordActivity(flagSessionID, flagTool); err != nil {
 		return fmt.Errorf("failed to record activity: %w", err)
+	}
+
+	// Parse output for references
+	if flagOutput != "" {
+		for _, ref := range refs.ParseAll(flagOutput) {
+			store.AddTaskReference(flagSessionID, ref.Type, ref.ID)
+		}
 	}
 
 	return nil

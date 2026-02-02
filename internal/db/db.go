@@ -168,3 +168,38 @@ func (s *Store) RecordActivity(sessionID string, toolName string) error {
     `, sessionID, toolName)
 	return err
 }
+
+func (s *Store) AddTaskReference(sessionID, refType, refID string) error {
+	// Check if reference already exists
+	var count int
+	s.db.QueryRow(`
+        SELECT COUNT(*) FROM task_references WHERE session_id = ? AND ref_id = ?
+    `, sessionID, refID).Scan(&count)
+
+	if count > 0 {
+		return nil // Already exists
+	}
+
+	_, err := s.db.Exec(`
+        INSERT INTO task_references (session_id, ref_type, ref_id) VALUES (?, ?, ?)
+    `, sessionID, refType, refID)
+	return err
+}
+
+func (s *Store) GetTaskReferences(sessionID string) ([]string, error) {
+	rows, err := s.db.Query(`
+        SELECT ref_id FROM task_references WHERE session_id = ?
+    `, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var refs []string
+	for rows.Next() {
+		var ref string
+		rows.Scan(&ref)
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
